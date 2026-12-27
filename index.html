@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>무궁화19호 화장실</title>
+<style>
+:root{color-scheme:dark;--bg:#121417;--card:#1f1f21;--line:#3a3d44;--text:#b9c2d6;--sub:#818ca3;--c:#2fc283;--btn:#06500f}
+body.busy{--c:#ff6f61;--btn:#780004}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,"Noto Sans KR",sans-serif;padding:calc(20px + env(safe-area-inset-top)) 12px calc(20px + env(safe-area-inset-bottom))}
+main{max-width:440px;margin:auto}
+header,.row{display:flex;justify-content:space-between;align-items:center}
+h1{margin:0;font-size:22px}h1 small{display:block;font-size:13px;color:var(--sub)}
+.card{margin-top:20px;border:1px solid var(--line);border-radius:28px;background:var(--card);padding:22px;text-align:center}
+#time{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+h2{font-size:30px;margin:64px 0 8px;color:var(--c)}
+p{color:var(--sub)}
+#msg{margin-bottom:56px}
+.box{border:1px solid var(--line);border-radius:18px;padding:14px 18px;margin-bottom:14px}
+button{font:inherit;color:#eee;cursor:pointer;border:1px solid var(--line);background:none;border-radius:14px;min-height:48px;min-width:52px}
+button:disabled{opacity:.35;cursor:default}
+#main{width:100%;min-height:88px;border:0;background:var(--btn);font-size:22px;font-weight:700}
+#undo{width:100%;margin-top:10px}
+input{font:inherit;width:100%;min-height:48px;margin:0 0 8px;padding:0 12px;border-radius:14px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+[hidden]{display:none!important}
+footer{text-align:center;font-size:13px;color:var(--sub);margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+<header><h1><small>공용 화장실</small>무궁화19호</h1><span id="net">연결 중…</span></header>
+<section class="card">
+  <div class="row"><b id="state"></b><span id="time"></span></div>
+  <h2 id="title" aria-live="polite">불러오는 중</h2>
+  <p id="msg"></p>
+  <div class="box" id="join" hidden><p>처음 한 번만 이름을 입력하세요. 관리자만 볼 수 있습니다.</p><input id="name" maxlength="20" placeholder="이름" aria-label="이름"><button id="save">저장</button></div>
+  <div class="box" id="admin" hidden><p>관리자 모드</p><b id="who"></b><br><br><button id="reset">대기 인원 0으로</button></div>
+  <div class="box" id="queue">
+    <div class="row"><span>대기 인원</span><b id="count"></b></div>
+    <div class="row"><button id="minus" aria-label="대기 빼기">−</button><button id="plus" aria-label="대기 추가">＋</button></div>
+  </div>
+  <button id="main" disabled>사용 시작</button>
+  <button id="undo" hidden>방금 누른 것 되돌리기</button>
+</section>
+<footer>다른 사람에게는 익명, 관리자는 사용자를 볼 수 있습니다<br><span id="me"></span></footer>
+</main>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
+<script>
+// ▼ Firebase 콘솔의 설정값을 붙여넣으세요 (비워두면 연습 모드)
+const config = {
+  apiKey: "AIzaSyAIB6Jf1HafuOJKOhEKZqZ9oKYdgwdNfsU",
+  authDomain: "toilet-b6256.firebaseapp.com",
+  databaseURL: "https://toilet-b6256-default-rtdb.firebaseio.com",
+  projectId: "toilet-b6256",
+  appId: "1:365973667568:web:b40cda1bc236e9996acc35"
+};
+
+const $ = id => document.getElementById(id);
+const empty = { busy:false, since:0, waiting:0, owner:"" };
+let uid = "me", admin = false, myName = "", who = "", db = null;
+let s = empty, offset = 0, online = false, ref = null, before = null, timer;
+const now = () => Date.now() + offset;
+
+function render(){
+  document.body.className = s.busy ? "busy" : "";
+  $("state").textContent = s.busy ? "● 사용 중" : "● 사용 가능";
+  $("title").textContent = s.busy ? "지금 사용 중입니다" : "지금 사용 가능합니다";
+  const sec = s.busy ? Math.max(0, Math.floor((now() - s.since)/1000)) : 0;
+  $("time").textContent = s.busy ? String(Math.floor(sec/60)).padStart(2,"0")+":"+String(sec%60).padStart(2,"0") : "";
+  $("msg").textContent = !s.busy ? "바로 이용하실 수 있어요"
+    : sec >= 900 ? "15분이 지났습니다. 비어 있으면 ‘사용 완료’를 눌러 주세요" : "잠시만 기다려 주세요";
+  $("queue").hidden = !s.busy && !s.waiting;
+  $("count").textContent = s.waiting + "명";
+  const other = s.busy && s.owner !== uid;
+  $("main").textContent = !s.busy ? "＋ 사용 시작" : admin && other ? "관리자: 사용 완료 처리" : "✓ 사용 완료";
+  $("join").hidden = !!myName;
+  $("admin").hidden = !admin;
+  $("who").textContent = !s.busy ? "사용자 없음" : "사용자: " + (who || "확인 중");
+  $("plus").disabled = $("undo").disabled = !online;
+  $("main").disabled = !online || !myName || (other && !admin && sec < 900);
+  $("reset").disabled = !online;
+  $("minus").disabled = !online || !s.waiting;
+}
+
+// change가 undefined를 돌려주면 아무것도 바꾸지 않음
+async function update(change){
+  if (!ref) { const n = change(s); if (n) s = n; render(); return !!n; }
+  try { return (await ref.transaction(v => v === null ? change(empty) : change(v), undefined, false)).committed; }
+  catch { alert("저장하지 못했습니다. 연결과 DB 규칙을 확인해 주세요."); return false; }
+}
+
+$("main").onclick = async () => {
+  const wasBusy = s.busy, old = { ...s };
+  let after;
+  $("main").disabled = true;
+  const ok = await update(v => v.busy !== wasBusy ? undefined : (after = {
+    busy: !wasBusy,
+    since: wasBusy ? 0 : now(),
+    owner: wasBusy ? "" : uid,
+    waiting: wasBusy ? v.waiting : Math.max(0, v.waiting - 1)
+  }));
+  if (ok) {
+    before = { old, after };
+    $("undo").hidden = !(admin || !old.owner || old.owner === uid);
+    clearTimeout(timer);
+    timer = setTimeout(() => $("undo").hidden = true, 30000);
+  }
+  render();
+};
+$("undo").onclick = () => {
+  const { old, after } = before;
+  $("undo").hidden = true;
+  update(v => v.busy === after.busy && v.since === after.since ? { ...old, waiting: v.waiting + old.waiting - after.waiting } : undefined);
+};
+const wait = d => update(v => ({ ...v, waiting: Math.min(22, Math.max(0, v.waiting + d)) }));
+$("plus").onclick = () => wait(1);
+$("minus").onclick = () => wait(-1);
+
+function loadWho(){
+  who = "";
+  if (admin && s.owner) {
+    const id = s.owner;
+    db.ref("names/" + id).once("value").then(x => { if (s.owner === id) { who = x.val() || "이름 없음"; render(); } });
+  }
+  render();
+}
+$("save").onclick = async () => {
+  const n = $("name").value.trim();
+  if (!n) return;
+  if (db) await db.ref("names/" + uid).set(n);
+  myName = n; render();
+};
+$("reset").onclick = () => update(v => ({ ...v, waiting: 0 }));
+
+function start(){
+  ref = db.ref("toilet");
+  ref.on("value", x => { s = x.val() || empty; loadWho(); });
+  db.ref("admins/" + uid).on("value", x => { admin = x.val() === true; loadWho(); });
+  db.ref("names/" + uid).on("value", x => { myName = x.val() || ""; render(); });
+  db.ref(".info/serverTimeOffset").on("value", x => offset = x.val() || 0);
+  db.ref(".info/connected").on("value", x => {
+    online = !!x.val();
+    $("net").textContent = online ? "● 실시간" : "연결 끊김";
+    render();
+  });
+}
+if (config.databaseURL) {
+  firebase.initializeApp(config);
+  db = firebase.database();
+  firebase.auth().onAuthStateChanged(u => {
+    if (u && !ref) { uid = u.uid; $("me").textContent = "내 ID: " + uid; start(); }
+  });
+  firebase.auth().signInAnonymously().catch(() => $("net").textContent = "로그인 실패");
+} else {
+  online = true; admin = true; myName = who = "연습";
+  $("net").textContent = "연습 모드";
+  render();
+}
+setInterval(render, 1000);
+</script>
+</body>
+</html>
