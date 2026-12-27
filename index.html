@@ -21,7 +21,6 @@ p{color:var(--sub)}
 button{font:inherit;color:#eee;cursor:pointer;border:1px solid var(--line);background:none;border-radius:14px;min-height:48px;min-width:52px}
 button:disabled{opacity:.35;cursor:default}
 #main{width:100%;min-height:88px;border:0;background:var(--btn);font-size:22px;font-weight:700}
-#undo{width:100%;margin-top:10px}
 input{font:inherit;width:100%;min-height:48px;margin:0 0 8px;padding:0 12px;border-radius:14px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
 #log{list-style:none;margin:0;padding:0;max-height:240px;overflow:auto;text-align:left;font-size:14px;line-height:1.9;font-variant-numeric:tabular-nums}
 [hidden]{display:none!important}
@@ -38,7 +37,6 @@ footer{text-align:center;font-size:13px;color:var(--sub);margin-top:18px}
   <div class="box" id="join"><p>이름을 입력하세요.</p><input id="name" maxlength="20" placeholder="이름" aria-label="이름"><button id="save">저장</button></div>
   <div class="box" id="admin" hidden><p>관리자 모드</p><b id="who"></b><br><br><button id="reset">전체 초기화</button> <button id="clear">이력 초기화</button> <button id="logout">관리자 나가기</button></div>
   <button id="main" disabled>사용 시작</button>
-  <button id="undo" hidden>방금 누른 것 되돌리기</button>
 </section>
 <section class="card"><p>사용 이력 (최근 30건)</p><ul id="log"></ul></section>
 <footer>다른 사람에게는 익명, 관리자는 사용자와 이력의 이름을 볼 수 있습니다<br><button id="rename" hidden>이름 변경</button> <button id="open">관리자</button><div id="login" hidden><input id="pw" type="password" placeholder="관리자 비밀번호" aria-label="관리자 비밀번호"><button id="enter">들어가기</button></div></footer>
@@ -61,7 +59,7 @@ const $ = id => document.getElementById(id);
 const empty = { busy:false, since:0, waiting:0, owner:"" };
 let uid = "me", admin = false, myName = "", who = "", db = null, editing = false;
 let logs = {}, whos = {}, names = {}, watching = false;
-let s = empty, offset = 0, online = false, ref = null, before = null, timer;
+let s = empty, offset = 0, online = false, ref = null;
 const now = () => Date.now() + offset;
 
 function render(){
@@ -79,7 +77,6 @@ function render(){
   $("rename").textContent = "이름 변경 (" + myName + ")";
   $("admin").hidden = !admin;
   $("who").textContent = !s.busy ? "사용자 없음" : "사용자: " + (who || "확인 중");
-  $("undo").disabled = !online;
   $("main").disabled = !online || !myName || (other && !admin && sec < 900);
   $("reset").disabled = $("clear").disabled = !online;
 }
@@ -127,27 +124,15 @@ function watchWho(){
   drawLog();
 }
 $("main").onclick = async () => {
-  const wasBusy = s.busy, old = { ...s };
-  let after;
+  const wasBusy = s.busy;
   $("main").disabled = true;
-  const ok = await update(v => v.busy !== wasBusy ? undefined : (after = {
+  await update(v => v.busy !== wasBusy ? undefined : ({
     busy: !wasBusy,
     since: wasBusy ? 0 : now(),
     owner: wasBusy ? "" : uid,
     waiting: 0
   }));
-  if (ok) {
-    before = { old, after };
-    $("undo").hidden = !(admin || !old.owner || old.owner === uid);
-    clearTimeout(timer);
-    timer = setTimeout(() => $("undo").hidden = true, 30000);
-  }
   render();
-};
-$("undo").onclick = () => {
-  const { old, after } = before;
-  $("undo").hidden = true;
-  update(v => v.busy === after.busy && v.since === after.since ? { ...old, waiting: 0 } : undefined);
 };
 
 function loadWho(){
@@ -180,7 +165,7 @@ $("clear").onclick = async () => {
   try { if (db) await db.ref().update({ log: null, logwho: null }); else { logs = {}; whos = {}; drawLog(); } }
   catch { alert("삭제하지 못했습니다. DB 규칙과 관리자 로그인을 확인해 주세요."); }
 };
-$("reset").onclick = () => { if (confirm("사용 상태를 초기화할까요?")) { $("undo").hidden = true; update(() => ({ ...empty })); } };
+$("reset").onclick = () => { if (confirm("사용 상태를 초기화할까요?")) { update(() => ({ ...empty })); } };
 
 function start(){
   ref = db.ref("toilet");
